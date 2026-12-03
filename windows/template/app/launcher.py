@@ -503,6 +503,7 @@ def main():
     ui_token = secrets.token_hex(16)        # staat enkel in de HTML van deze server (same-origin)
     inbox, claimed, ilock = {}, set(), threading.Lock()
     meta = f'<meta name="mm-token" content="{ui_token}">'.encode()
+    S.UI_TOKEN, S.SECRET = ui_token, secret   # live-documentbrug (/api/doc*): UI met token, MCP met geheim
 
     def register(path):
         p = Path(path)
@@ -515,7 +516,9 @@ def main():
     class Handler(S.Handler):
         def _send(self, code, body, ctype, extra=None):
             if ctype.startswith("text/html") and b"</body>" in body:
-                body = body.replace(b"</body>", HEARTBEAT + b"</body>", 1).replace(b"</head>", meta + b"</head>", 1)
+                body = body.replace(b"</body>", HEARTBEAT + b"</body>", 1)
+                if b'name="mm-token"' not in body:
+                    body = body.replace(b"</head>", meta + b"</head>", 1)
             return super()._send(code, body, ctype, extra)
 
         def _ui_ok(self):

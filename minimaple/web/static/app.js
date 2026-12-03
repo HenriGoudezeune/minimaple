@@ -8,6 +8,7 @@
   // Elk tabblad = eigen werkblad + eigen rekenkern (sessie "cookie:tabid" op de server).
   // S = het actieve tabblad, groupsEl = zijn groepencontainer.
   var TABS = [], S = null, groupsEl = null, CMDS = null;
+  var DOCPUSH = function () {};   // live-documentbrug (onderaan): wijzigingen doorgeven aan de lokale server
   var WELCOME = "# Nieuw werkblad\nTyp Maple-commando's na de `>`. **Enter** voert een groep uit en springt naar de volgende, **Shift+Enter** maakt een nieuwe regel. Paletten links voegen sjablonen in; `?diff` toont help.";
   function newId() {
     var a = new Uint8Array(6); (window.crypto || window.msCrypto).getRandomValues(a);
@@ -128,6 +129,7 @@
   function saveAll() {
     clearTimeout(saveT);
     if (S) lsSet(LST, { active: S.id, tabs: TABS.map(function (t) { return { id: t.id, name: t.name, groups: serialize(t) }; }) });
+    DOCPUSH();
   }
   function saveSoon() { clearTimeout(saveT); saveT = setTimeout(saveAll, 400); }
   function changed() { S.dirty = true; saveSoon(); }
@@ -282,17 +284,19 @@
   // ------------------------------------------------------------------ uitvoer
   function renderResults(out, results, T) {
     T = T || S;
-    out.textContent = "";
+    out.textContent = ""; out._txt = [];
     var multi = results.length > 1;
     results.forEach(function (r) {
       if (r.error) {
         var e = el("div", "res err"), pre = el("pre");
         if (multi && r.stmt) pre.appendChild(el("span", "stmt", r.stmt));
         pre.appendChild(document.createTextNode(/^(Error|Warning)\b/.test(r.error) ? r.error : "Error, " + r.error));
+        out._txt.push(pre.textContent);
         e.appendChild(pre); out.appendChild(e);
       } else if (r.show !== false) {
         var txt = r.text, hasMath = r.latex && window.katex && !(/^\\text\{/.test(r.latex) && txt);
         if (hasMath || txt) {
+          out._txt.push(txt || r.latex);
           var box = el("div", "res"), m = el("div", "math");
           if (hasMath) {
             try { window.katex.render(r.latex, m, { throwOnError: true, displayMode: true }); }
@@ -309,6 +313,7 @@
         }
       }
       if (r.show !== false) (r.plots || []).forEach(function (src) {
+        out._txt.push("[plot]");
         var img = el("img", "plot"); img.src = src; img.alt = "plot"; img.loading = "lazy"; out.appendChild(img);
       });
     });
@@ -334,11 +339,11 @@
   function evalGroup(g, T) {
     g.classList.remove("queued");
     var code = codeOf(g).trim(), out = g.querySelector(".out");
-    if (!code) { out.textContent = ""; return Promise.resolve(); }
+    if (!code) { out.textContent = ""; out._txt = []; return Promise.resolve(); }
     if (code.charAt(0) === "?") {
       g.classList.add("busy");
       return getHelp(code.slice(1).replace(/[;:]\s*$/, "")).then(function (d) {
-        out.textContent = ""; out.appendChild(helpBox(d.text)); T.lastBad = false;
+        out.textContent = ""; out._txt = [d.text]; out.appendChild(helpBox(d.text)); T.lastBad = false;
       }).catch(function (e) { renderResults(out, [{ error: String(e) }], T); })
         .then(function () { g.classList.remove("busy"); });
     }
@@ -373,6 +378,7 @@
         var dt = (performance.now() - t0) / 1000;
         if (T === S) $("st-time").textContent = "laatste: " + (dt < 10 ? dt.toFixed(2) : dt.toFixed(1)) + " s";
         T.lastBad = !!(bad || out.querySelector(".err"));
+        DOCPUSH();
       });
   }
   function runCurrent(advance) {
@@ -926,6 +932,107 @@
       }).catch(function () {});
     }, 1500);
   }
+  // ---------------------------------------------------------------- app: live-documentbrug (MCP)
+  // Dit venster stuurt zijn werkbladen naar de lokale server; een MCP-client (Claude) leest ze daar en
+  // dient bewerkingen in, die dit venster ophaalt, toepast (zichtbaar) en bevestigt. Celnummers zijn 1-gebaseerd.
+  if (IS_APP && MMTOK) (function () {
+    var CID = newId(), pushT = null, last = "";
+    var hdr = { "X-MM-Token": MMTOK, "Content-Type": "application/json" };
+    function outText(g) { var o = g.querySelector(".out"); return o && o._txt ? o._txt.join("\n") : ""; }
+    function snap() {
+      return { active: S && S.id, tabs: TABS.map(function (T) {
+        return { id: T.id, name: T.name, groups: Array.prototype.map.call(T.el.children, function (g) {
+          var x = { type: g.dataset.type, code: codeOf(g) };
+          if (x.type === "input") {
+            x.out = outText(g);
+            if (g.classList.contains("busy") || g.classList.contains("queued")) x.busy = true;
+          }
+          return x;
+        }) };
+      }) };
+    }
+    function push(force) {
+      clearTimeout(pushT);
+      var body = JSON.stringify({ client: CID, doc: snap() });
+      if (!force && body === last) return Promise.resolve();
+      last = body;
+      return fetch("/api/doc/push", { method: "POST", headers: hdr, body: body }).catch(function () {});
+    }
+    DOCPUSH = function () { clearTimeout(pushT); pushT = setTimeout(push, 250); };
+    window.addEventListener("focus", function () { push(true); });   // het venster met focus is het 'actieve'
+    function findTab(t) {
+      if (!t) return S;
+      for (var i = 0; i < TABS.length; i++) if (TABS[i].id === t || TABS[i].name === t) return TABS[i];
+      return null;
+    }
+    function touched(T, g) {
+      T.dirty = true;
+      if (T === S) info();
+      if (g) {
+        g.classList.add("mcp-hit"); setTimeout(function () { g.classList.remove("mcp-hit"); }, 1600);
+        if (T === S && !T.busy) keepVisible(g);
+      }
+      saveAll();
+    }
+    function settled(T, g) {   // wacht tot de cel uitgerekend is
+      return new Promise(function (ok) {
+        (function chk() {
+          if (!g.isConnected || (T.queue.indexOf(g) < 0 && !g.classList.contains("busy"))) ok(); else setTimeout(chk, 150);
+        })();
+      });
+    }
+    function doOp(op) {
+      var T = findTab(op.tab);
+      if (!T) throw new Error("no tab " + JSON.stringify(op.tab) + "; tabs: " + TABS.map(function (t) { return t.name; }).join(", "));
+      if (op.op === "activate") { activate(T); return { ok: true, tab: T.name }; }
+      var gs = Array.prototype.slice.call(T.el.children), i = parseInt(op.index, 10), g;
+      if (op.op === "insert") {
+        if (!(i >= 1 && i <= gs.length + 1)) throw new Error("index must be 1.." + (gs.length + 1));
+        g = makeGroup(op.type === "text" ? "text" : "input", String(op.code || ""));
+        T.el.insertBefore(g, gs[i - 1] || null);
+        if (g.dataset.type === "input" && !T.el.hidden) autosize(ta(g));
+        touched(T, g); return { ok: true, tab: T.name, index: i };
+      }
+      if (!(i >= 1 && i <= gs.length)) throw new Error("index must be 1.." + gs.length);
+      g = gs[i - 1];
+      if (op.op === "set") {
+        ta(g).value = String(op.code || "");
+        if (g.dataset.type === "text") renderText(g); else if (!T.el.hidden) autosize(ta(g));
+        touched(T, g); return { ok: true, tab: T.name, index: i };
+      }
+      if (op.op === "delete") {
+        if (g.classList.contains("busy")) throw new Error("cell " + i + " is being evaluated");
+        if (T.cur === g) T.cur = null;
+        if (T.lastInput === g) T.lastInput = null;
+        var qi = T.queue.indexOf(g); if (qi >= 0) T.queue.splice(qi, 1);
+        g.remove();
+        if (!T.el.querySelector(".grp-in")) T.el.appendChild(makeGroup("input", ""));
+        touched(T); return { ok: true, tab: T.name, index: i };
+      }
+      if (op.op === "run") {
+        if (g.dataset.type !== "input") throw new Error("cell " + i + " is a text block");
+        enqueue(g);
+        return settled(T, g).then(function () {
+          return { ok: true, tab: T.name, index: i, out: outText(g), error: !!g.querySelector(".out .err") };
+        });
+      }
+      throw new Error("unknown op " + op.op);
+    }
+    function apply(op) {
+      var r;
+      try { r = Promise.resolve(doOp(op)); } catch (e) { r = Promise.resolve({ ok: false, error: String(e.message || e) }); }
+      r.catch(function (e) { return { ok: false, error: String(e.message || e) }; }).then(function (res) {
+        return push(true).then(function () {
+          return fetch("/api/doc/ack", { method: "POST", headers: hdr, body: JSON.stringify({ id: op.id, result: res }) });
+        });
+      }).catch(function () {});
+    }
+    (function poll() {
+      lget("/api/doc/ops?client=" + CID).then(function (d) { (d.ops || []).forEach(apply); })
+        .catch(function () {}).then(function () { setTimeout(poll, 800); });
+    })();
+    push(true);
+  })();
   var GH_LATEST = "https://api.github.com/repos/HenriGoudezeune/minimaple/releases/latest", LSUPD = "minimaple.upd";
   function vparts(v) { return (String(v).replace(/^v/i, "").split("-")[0].split(".").map(function (x) { return parseInt(x, 10) || 0; }).concat([0, 0, 0])).slice(0, 3); }
   function newer(a, b) { a = vparts(a); b = vparts(b); for (var i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; } return false; }

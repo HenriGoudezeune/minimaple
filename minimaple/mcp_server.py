@@ -3,6 +3,7 @@ import base64
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ImageContent, TextContent
 from .sessions import SessionManager, commands, help_for
+from . import docclient
 
 mcp = MCPServer("minimaple")
 _mgr = SessionManager()
@@ -53,6 +54,11 @@ def maple_help(name: str) -> str:
     """Short help for one command."""
     h = help_for(name)
     return h if h else f"unknown command '{name}'. Use maple_commands() for the list."
+
+
+# Live-documentbrug: het werkblad dat open staat in de mini-Maple-app (zie docclient.py, ook als mcp_live.py).
+for _f in docclient.TOOLS:
+    mcp.tool()(_f)
 
 
 if __name__ == "__main__":

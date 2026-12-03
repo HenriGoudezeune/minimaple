@@ -20,4 +20,16 @@ python -m venv .venv && .venv/bin/pip install sympy numpy scipy matplotlib mpmat
 ```
 Claude Code: `claude mcp add minimaple -- /pad/naar/.venv/bin/python -m minimaple.mcp_server`
 
+### Live-document: Claude in je open werkblad
+De app (vanaf 0.4.0) geeft het werkblad dat open staat door aan een MCP-server, zodat Claude het kan lezen
+en bewerken terwijl jij kijkt: `doc_list`, `doc_get`, `doc_set_cell`, `doc_insert`, `doc_delete`,
+`doc_run` (rekent een cel uit in jouw venster) en `doc_activate`. Celnummers beginnen bij 1.
+`minimaple.mcp_live` heeft alleen de standaardbibliotheek nodig, dus de Python van de app volstaat (Windows):
+```
+claude mcp add minimaple-live -- "%LOCALAPPDATA%\Programs\mini-Maple\runtime\python.exe" -m minimaple.mcp_live
+```
+Hij vindt de app via `instance.json` (poort + geheim) in de app-map; alleen lokaal (127.0.0.1), zonder geheim
+geen toegang, en een browser (verzoek met Origin) kan niet bewerken. Ontwikkelen: start
+`MINIMAPLE_SECRET=iets MINIMAPLE_PORT=18755 python -m minimaple.web` en de MCP met dezelfde twee variabelen.
+
 Tests: `.venv/bin/python -m pytest -q tests`

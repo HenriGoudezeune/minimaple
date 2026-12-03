@@ -99,6 +99,8 @@ body.side-hidden .side{display:none}
 .grp::before{content:"";position:absolute;left:5px;top:5px;bottom:5px;width:6px;border:1.5px solid var(--brk);border-right:0;border-radius:2px 0 0 2px}
 .grp-text::before{border-style:dotted;opacity:.6}
 .grp.cur::before{border-color:var(--accent);border-style:solid;opacity:1}
+.grp.mcp-hit{animation:mcphit 1.6s ease-out}
+@keyframes mcphit{0%{background:color-mix(in srgb,var(--accent) 22%,transparent)}100%{background:transparent}}
 .grp.busy::before{border-color:var(--accent);animation:pulse 1s ease-in-out infinite}
 .grp.queued::before{border-color:var(--accent);border-style:dashed}
 @keyframes pulse{50%{opacity:.25}}

@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from ..sessions import SessionManager, commands, help_for
 from .. import mwfile
 from .examples import EXAMPLES
+from .docbridge import DocBridge
 
 STATIC = Path(__file__).parent / "static"
 HOST = "127.0.0.1"   # bewust niet configureerbaar: alleen lokaal
@@ -42,6 +43,13 @@ def _rate_ok(ip, limit=int(os.environ.get("MINIMAPLE_RATE", "60")), window=60):
         _HITS.clear()
     return True
 MGR = SessionManager()
+DOC = DocBridge()
+# Live-documentbrug. UI_TOKEN staat in de pagina (<meta name="mm-token">) en bewijst dat een verzoek van de
+# eigen UI komt; SECRET kent alleen wie instance.json kan lezen (de launcher, de MCP-server).
+# Zonder deze twee (bv. de publieke webversie) is de brug uit.
+UI_TOKEN = None
+SECRET = None
+MAX_DOC = 4_000_000
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -99,6 +107,50 @@ class Handler(BaseHTTPRequestHandler):
         extra = [x for x in os.environ.get("MINIMAPLE_HOSTS", "").split(",") if x]
         return h in ("127.0.0.1", "localhost", "[::1]", *extra)
 
+    def _ui_ok(self):
+        """Alleen de eigen UI: juiste Host, eigen Origin (als die er is) en het geheim uit de pagina."""
+        if not (UI_TOKEN and self._host_ok()):
+            return False
+        o = self.headers.get("Origin")
+        if o and urlparse(o).netloc != self.headers.get("Host"):
+            return False
+        return secrets.compare_digest(self.headers.get("X-MM-Token", ""), UI_TOKEN)
+
+    def _secret_ok(self):
+        """Lokale processen met het geheim uit instance.json; nooit vanuit een browser (geen Origin)."""
+        return bool(SECRET) and self._host_ok() and not self.headers.get("Origin") and             secrets.compare_digest(self.headers.get("X-MM-Secret", ""), SECRET)
+
+    def _doc_get(self, path, q):
+        if path == "/api/doc/ops":
+            if not self._ui_ok():
+                return self._send(403, b"forbidden", "text/plain")
+            client = (q.get("client") or [""])[0][:40]
+            return self._json({"ops": DOC.take(client)}, extra={"Cache-Control": "no-store"})
+        if not self._secret_ok():
+            return self._send(403, b"forbidden", "text/plain")
+        return self._json(DOC.snapshot())
+
+    def _doc_post(self, path, n):
+        ok = self._secret_ok() if path == "/api/doc/op" else self._ui_ok()
+        if not ok:
+            return self._send(403, b"forbidden", "text/plain")
+        if n > MAX_DOC:
+            return self._json({"error": "too large"}, 413)
+        try:
+            d = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self._json({"error": "bad json"}, 400)
+        if not isinstance(d, dict):
+            return self._json({"error": "bad json"}, 400)
+        if path == "/api/doc/push":
+            DOC.push(str(d.get("client", ""))[:40], d.get("doc"))
+            return self._json({"ok": True})
+        if path == "/api/doc/ack":
+            DOC.ack(d.get("id"), d.get("result") if isinstance(d.get("result"), dict) else {"ok": False})
+            return self._json({"ok": True})
+        op = d.get("op")
+        return self._json(DOC.submit(op if isinstance(op, dict) else {}, d.get("wait") or 10))
+
     def _client_ip(self):
         return (self.headers.get("X-Real-IP") or self.client_address[0])
 
@@ -110,7 +162,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             sid, new = self._sid()
             extra = {"Set-Cookie": f"mm_sid={sid}; Path=/; HttpOnly; SameSite=Strict"} if new else {}
-            return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8", extra)
+            page = (STATIC / "index.html").read_bytes()
+            if UI_TOKEN:
+                page = page.replace(b"</head>", f'<meta name="mm-token" content="{UI_TOKEN}"></head>'.encode(), 1)
+            return self._send(200, page, "text/html; charset=utf-8", extra)
+        if path in ("/api/doc", "/api/doc/ops"):
+            return self._doc_get(path, parse_qs(urlparse(self.path).query))
         if path in ("/download", "/download/"):
             return self._send(200, (STATIC / "download.html").read_bytes(), "text/html; charset=utf-8")
         if path.startswith("/download/"):
@@ -151,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._json({"error": "bad length"}, 400)
         path = urlparse(self.path).path
+        if path in ("/api/doc/push", "/api/doc/ack", "/api/doc/op"):
+            return self._doc_post(path, n)
         if path == "/api/open":
             # upload van een werkblad: enkel parsen in het geheugen, niets op schijf
             if n > MAX_UPLOAD:
@@ -199,7 +258,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global UI_TOKEN, SECRET
     port = int(os.environ.get("MINIMAPLE_PORT", "8750"))
+    # ontwikkelmodus: brug aan als MINIMAPLE_SECRET gezet is (de MCP-server leest hem uit dezelfde variabele)
+    if os.environ.get("MINIMAPLE_SECRET"):
+        SECRET, UI_TOKEN = os.environ["MINIMAPLE_SECRET"], secrets.token_hex(16)
     srv = ThreadingHTTPServer((HOST, port), Handler)
     print(f"mini-Maple op http://{HOST}:{port}", flush=True)
     try:
