@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .web.docbridge import tab_matches
+
 
 class DocError(Exception):
     pass
@@ -63,14 +65,20 @@ def _doc():
     return s["doc"]
 
 
+def code_of(t):
+    """De korte code die de app onderaan toont (begin van het tabblad-id)."""
+    return str(t.get("id") or "")[:6].upper()
+
+
 def _tab(doc, tab):
     tabs = doc.get("tabs") or []
     if not tab:
         tab = doc.get("active")
     for t in tabs:
-        if t.get("id") == tab or t.get("name") == tab:
+        if t.get("id") == tab or tab_matches(t, tab):
             return t
-    raise DocError(f"no tab {tab!r}. Tabs: " + ", ".join(repr(t.get("name")) for t in tabs))
+    raise DocError(f"no worksheet with code or name {tab!r}. Open: "
+                   + ", ".join(f"{code_of(t)} {t.get('name')!r}" for t in tabs))
 
 
 def _op(op, wait=10):
@@ -93,24 +101,26 @@ def _fmt_cell(i, g):
 
 # ------------------------------------------------------------------ tools
 def doc_list() -> str:
-    """List the worksheet tabs open in the user's mini-Maple window (name, id, number of cells, which is active)."""
+    """List the worksheets open in the user's mini-Maple app: code, name, number of cells, which one is active."""
     doc = _doc()
     out = []
     for t in doc.get("tabs") or []:
         gs = t.get("groups") or []
         mark = " (active)" if t.get("id") == doc.get("active") else ""
-        out.append(f"- {t.get('name')!r} id={t.get('id')} cells={len(gs)}{mark}")
-    return "Open tabs:\n" + "\n".join(out)
+        out.append(f"- {code_of(t)} {t.get('name')!r} cells={len(gs)}{mark}")
+    return "Open worksheets (code, name):\n" + "\n".join(out)
 
 
 def doc_get(tab: str = "") -> str:
     """Read a worksheet open in the user's mini-Maple window: every cell, numbered from 1, with its type
     (input = Maple code, text = markdown), its code, and for input cells the last output ('= ' lines).
-    tab: tab name or id; empty = the tab the user is looking at."""
+    tab: the worksheet code the user copied from the app's status bar (e.g. '3A80D6'), or the tab name;
+    empty = the tab the user is looking at. All doc_* tools take this `tab` argument."""
     doc = _doc()
     t = _tab(doc, tab)
     gs = t.get("groups") or []
-    head = f"Tab {t.get('name')!r} (id={t.get('id')}{', active' if t.get('id') == doc.get('active') else ''}), {len(gs)} cells"
+    head = (f"Worksheet {code_of(t)} {t.get('name')!r}{' (active)' if t.get('id') == doc.get('active') else ''}, "
+            f"{len(gs)} cells")
     return head + "\n\n" + "\n\n".join(_fmt_cell(i, g) for i, g in enumerate(gs, 1))
 
 

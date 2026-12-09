@@ -5,6 +5,7 @@ import time
 import mimetypes
 import os
 import secrets
+import sys
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -125,7 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._ui_ok():
                 return self._send(403, b"forbidden", "text/plain")
             client = (q.get("client") or [""])[0][:40]
-            return self._json({"ops": DOC.take(client)}, extra={"Cache-Control": "no-store"})
+            py = sys.executable.replace("pythonw.exe", "python.exe")   # voor de kopieertekst van de werkbladcode
+            return self._json({"ops": DOC.take(client), "py": py}, extra={"Cache-Control": "no-store"})
         if not self._secret_ok():
             return self._send(403, b"forbidden", "text/plain")
         return self._json(DOC.snapshot())

@@ -936,7 +936,19 @@
   // Dit venster stuurt zijn werkbladen naar de lokale server; een MCP-client (Claude) leest ze daar en
   // dient bewerkingen in, die dit venster ophaalt, toepast (zichtbaar) en bevestigt. Celnummers zijn 1-gebaseerd.
   if (IS_APP && MMTOK) (function () {
-    var CID = newId(), pushT = null, last = "";
+    var CID = newId(), pushT = null, last = "", PY = "";
+    var codeBtn = $("st-code");
+    function codeOf6(T) { return T.id.slice(0, 6).toUpperCase(); }
+    function showCode() { if (S) { codeBtn.hidden = false; codeBtn.textContent = "Claude: " + codeOf6(S); } }
+    codeBtn.onclick = function () {
+      // de gekopieerde tekst zegt een Claude-chat meteen hoe ze dit werkblad leest en bewerkt
+      var c = codeOf6(S), py = PY ? '"' + PY + '"' : "python";
+      var txt = "mini-Maple-werkblad " + c + " (“" + S.name + "”). Lezen: " + py + " -m minimaple.doc get " + c +
+        "  — bewerken/uitrekenen: zie " + py + " -m minimaple.doc --help";
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () {
+        flash("Code " + c + " gekopieerd. Plak ze in je Claude-chat.");
+      }).catch(function () { window.prompt("Kopieer dit naar Claude:", txt); });
+    };
     var hdr = { "X-MM-Token": MMTOK, "Content-Type": "application/json" };
     function outText(g) { var o = g.querySelector(".out"); return o && o._txt ? o._txt.join("\n") : ""; }
     function snap() {
@@ -958,11 +970,15 @@
       last = body;
       return fetch("/api/doc/push", { method: "POST", headers: hdr, body: body }).catch(function () {});
     }
-    DOCPUSH = function () { clearTimeout(pushT); pushT = setTimeout(push, 250); };
+    DOCPUSH = function () { showCode(); clearTimeout(pushT); pushT = setTimeout(push, 250); };
     window.addEventListener("focus", function () { push(true); });   // het venster met focus is het 'actieve'
     function findTab(t) {
       if (!t) return S;
-      for (var i = 0; i < TABS.length; i++) if (TABS[i].id === t || TABS[i].name === t) return TABS[i];
+      var q = String(t).trim().toLowerCase();
+      for (var i = 0; i < TABS.length; i++) {
+        var T = TABS[i];
+        if (T.id === t || T.name === t || (q.length >= 4 && T.id.toLowerCase().indexOf(q) === 0)) return T;
+      }
       return null;
     }
     function touched(T, g) {
@@ -1028,10 +1044,10 @@
       }).catch(function () {});
     }
     (function poll() {
-      lget("/api/doc/ops?client=" + CID).then(function (d) { (d.ops || []).forEach(apply); })
+      lget("/api/doc/ops?client=" + CID).then(function (d) { PY = d.py || PY; (d.ops || []).forEach(apply); })
         .catch(function () {}).then(function () { setTimeout(poll, 800); });
     })();
-    push(true);
+    push(true); showCode();
   })();
   var GH_LATEST = "https://api.github.com/repos/HenriGoudezeune/minimaple/releases/latest", LSUPD = "minimaple.upd";
   function vparts(v) { return (String(v).replace(/^v/i, "").split("-")[0].split(".").map(function (x) { return parseInt(x, 10) || 0; }).concat([0, 0, 0])).slice(0, 3); }

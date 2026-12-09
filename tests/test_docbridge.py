@@ -99,7 +99,7 @@ def test_roundtrip(app):
         assert "4" in docclient.doc_run(1)
         with pytest.raises(docclient.DocError, match="nope"):
             docclient.doc_delete(1)
-        with pytest.raises(docclient.DocError, match="no tab"):
+        with pytest.raises(docclient.DocError, match="no worksheet"):
             docclient.doc_get("bestaat niet")
     finally:
         w.stop = True
@@ -119,3 +119,36 @@ def test_mcp_live_protocol(app):
         assert not r["result"]["isError"] and w.tabs[0]["groups"][0]["code"] == "z;"
     finally:
         w.stop = True
+
+
+def test_code_routing_two_windows(app):
+    """Twee vensters: een bewerking met werkbladcode gaat naar het venster dat dat werkblad heeft."""
+    from minimaple import docclient, doc
+    w1 = FakeWindow(app)                                   # client c1, tab t1 'Naamloos 2'
+    other = {"id": "ab12cd34ef56", "name": "WIMO", "groups": [{"type": "input", "code": "1+1;"}]}
+    UI = {"X-MM-Token": "ui-tok"}
+    call(app, "/api/doc/push", {"client": "c2", "doc": {"active": other["id"], "tabs": [other]}}, UI)
+    got = []
+
+    def win2():
+        for _ in range(100):
+            _, d = call(app, "/api/doc/ops?client=c2", headers=UI)
+            for op in d["ops"]:
+                got.append(op)
+                call(app, "/api/doc/ack", {"id": op["id"], "result": {"ok": True, "tab": "WIMO", "index": 1}}, UI)
+            if got:
+                return
+            time.sleep(0.05)
+    threading.Thread(target=win2, daemon=True).start()
+    try:
+        lst = docclient.doc_list()
+        assert "AB12CD 'WIMO'" in lst and "'Naamloos 2'" in lst
+        assert "Worksheet AB12CD 'WIMO'" in docclient.doc_get("ab12cd")       # code, hoofdletters om het even
+        docclient.doc_set_cell(1, "2+2;", "AB12CD")
+        assert got and got[0]["tab"] == "AB12CD" and got[0]["code"] == "2+2;"
+        assert w1.tabs[0]["groups"][0]["code"] == "x := 2;"                 # venster 1 niet aangeraakt
+        with pytest.raises(docclient.DocError, match="no open worksheet"):
+            docclient.doc_set_cell(1, "x", "FFFF99")
+        assert doc.main(["get", "ab12"]) == 0 and doc.main(["get", "zzzz"]) == 1
+    finally:
+        w1.stop = True
